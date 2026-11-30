@@ -41,6 +41,8 @@ export type TurnInfo = {
   hasClaudeList: boolean
   /** Haiku was asked for a plan this turn. */
   isPlanAsked: boolean
+  /** Claude sent its list this turn (an empty one too) or created or updated a task. */
+  isListTouched: boolean
 }
 
 /** One tool call Claude made in the main conversation during this turn. */

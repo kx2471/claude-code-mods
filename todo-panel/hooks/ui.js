@@ -32,6 +32,9 @@ const NO_SKILLS = []
 const skillsAtom = atom({ plugin: 'todo-panel', key: 'skills' }, NO_SKILLS)
 
 const ACTIVITY_SHOWN = 15
+// The mark's column: a mark, then a gap. Some terminal fonts draw ☑ ✓ two cells
+// wide, so three keeps a space before the text on every one.
+const MARK_WIDTH = 3
 
 // Who put a Claude-side item up: Claude itself, the request, Haiku's plan.
 const SOURCE_LABEL = { todo: 'Claude', task: 'Claude', turn: '요청', plan: 'AI 계획' }
@@ -288,7 +291,7 @@ export async function renderPane($, e) {
    */
   const row = (key, indent, mark, body, tail) =>
     h(Box, { key: `row-${key}`, flexDirection: 'row', paddingLeft: indent },
-      h(Box, { width: 2, flexShrink: 0 }, typeof mark === 'string' ? h(Text, {}, mark) : mark),
+      h(Box, { width: MARK_WIDTH, flexShrink: 0 }, typeof mark === 'string' ? h(Text, {}, mark) : mark),
       h(Box, { flexGrow: 1, flexShrink: 1 }, body),
       ...(tail ? [h(Box, { flexShrink: 0, paddingLeft: 1 }, tail)] : []))
 

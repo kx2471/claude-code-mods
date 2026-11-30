@@ -1,6 +1,6 @@
 import { atom, read, update } from 'claude-code'
 
-import { claudeListed, countCall, finishTurn, startTurn } from './plan.js'
+import { claudeListed, countCall, finishTurn, listTouched, startTurn } from './plan.js'
 import { PANE, bandLine, clean, describeCall, lastLine, loadManual, loadPrefs, renderPane, tally } from './ui.js'
 
 /** @typedef {import('../types').ActivityItem} ActivityItem */
@@ -174,6 +174,7 @@ async function changeClaude($, change) {
  * @param {readonly any[]} todos
  */
 const replaceTodos = async ($, todos) => {
+  await listTouched($)
   if (todos.length > 0) await claudeListed($)
   await changeClaude($, items => [
     ...items.filter(item => item.source !== 'todo'),
@@ -242,7 +243,7 @@ export const register = on => {
 
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) {
-      await finishTurn($, e.turnId, e.isAborted, laterOn($))
+      await finishTurn($, { turnId: e.turnId, isAborted: e.isAborted, reason: e.reason, answer: e.answer }, laterOn($))
       // The skills were in use for this turn; once it ends, none is.
       await update($, skillsAtom, () => [])
     }
@@ -377,6 +378,7 @@ export const register = on => {
     const task = result?.task
     if (typeof task?.id !== 'string' && typeof task?.id !== 'number') return ran
     const id = `task-${clean(task.id, 40)}`
+    await listTouched($)
     if (e.agentId === undefined) await claudeListed($)
     await changeClaude($, items => [
       ...items.filter(item => item.id !== id),
@@ -397,6 +399,8 @@ export const register = on => {
     /** @type {any} */
     const result = ran.result
     if (result?.success === false) return ran
+    await listTouched($)
+    if (e.agentId === undefined) await claudeListed($)
     const id = `task-${clean(e.taskId, 40)}`
     if (e.status === 'deleted') {
       await changeClaude($, items => items.filter(item => item.id !== id))

@@ -454,10 +454,22 @@ for (const surface of SURFACES) {
     const haiku = (on: On, asked: string[]) =>
       on('model.complete', ($, e) => {
         const system = String(e.system)
-        const kind = system.includes('3~5단계') ? 'plan' : system.includes('진행 상황') ? 'check' : 'reason'
+        const kind = system.includes('3~5단계')
+          ? 'plan'
+          : system.includes('진행 상황')
+            ? 'check'
+            : system.includes('목록을 정리')
+              ? 'own'
+              : 'reason'
         asked.push(kind)
         const text =
-          kind === 'plan' ? '- 설정 확인\n- 스크립트 실행\n- 결과 정리' : kind === 'check' ? '완료: 1\n진행: 2' : '이유'
+          kind === 'plan'
+            ? '- 설정 확인\n- 스크립트 실행\n- 결과 정리'
+            : kind === 'check'
+              ? '완료: 1\n진행: 2'
+              : kind === 'own'
+                ? '완료: 1'
+                : '이유'
         return {
           value: {
             isAnswered: true,
@@ -532,6 +544,73 @@ for (const surface of SURFACES) {
       expect(asked.filter(kind => kind === 'plan')).toHaveLength(0)
     })
 
+    test('ticks the item Claude finished but did not tick, then takes down a list left stale', async ($, on) => {
+      const { toasts } = world(on)
+      on('turn.complete', ($, e) => ({ text: '' }) as any)
+      const clock = mock.clock(on)
+      const asked: string[] = []
+      haiku(on, asked)
+      const ui = await $.ui.mount({ ...PANE, plugin: 'todo-panel', surface })
+
+      await $.turn.start({ text: '기능 만들어줘', turnId: 't20' })
+      await $.tool.call({
+        tool: 'TodoWrite',
+        todos: [
+          { content: '설계', status: 'completed', activeForm: '설계 중' },
+          { content: '구현', status: 'in_progress', activeForm: '구현 중' },
+          { content: '검증', status: 'pending', activeForm: '검증 중' },
+        ],
+      })
+      // The list was sent this turn: it stays, and Haiku ticks what the turn finished.
+      await $.turn.complete({ ...ended('t20'), answer: '구현까지 마쳤습니다.' })
+      await clock.settle()
+      expect(asked.filter(kind => kind === 'own')).toHaveLength(1)
+      expect(await line(ui, '☑ 구현')).toBeDefined()
+      expect(await line(ui, '☐ 검증')).toBeDefined()
+
+      // A typed turn that never sent the list again leaves it stale: it comes down.
+      await $.turn.start({ text: '이 파일 뭐야?', turnId: 't21' })
+      await $.turn.complete(ended('t21'))
+      await clock.settle()
+      expect(await line(ui, '검증')).toBeUndefined()
+      expect(await line(ui, '[Claude]')).toBeUndefined()
+      expect(toasts).toContain('갱신되지 않은 Claude 목록을 정리했습니다 (남은 1개).')
+
+      // Claude going on with it sends the whole list again, and it is back.
+      await $.turn.start({ text: '계속해', turnId: 't22' })
+      await $.tool.call({ tool: 'TodoWrite', todos: [{ content: '검증', status: 'in_progress', activeForm: '검증 중' }] })
+      expect(await line(ui, '▶ 검증 중')).toBeDefined()
+    })
+
+    test('keeps the list through engine-started, interrupted and task-updating turns', async ($, on) => {
+      const { toasts } = world(on)
+      on('turn.complete', ($, e) => ({ text: '' }) as any)
+      const clock = mock.clock(on)
+      haiku(on, [])
+      const ui = await $.ui.mount({ ...PANE, plugin: 'todo-panel', surface })
+
+      await $.turn.start({ text: '작업해줘', turnId: 't30' })
+      await $.tool.call({ tool: 'TaskCreate', subject: '배포', description: 'd' })
+      await $.turn.complete(ended('t30'))
+      await clock.settle()
+
+      // A background task's notice and an interrupted turn are no sign it went stale.
+      await $.turn.start({ text: '<task-notification>\n<task-id>x</task-id>', turnId: 't31' })
+      await $.turn.complete(ended('t31'))
+      await $.turn.start({ text: '잠깐', turnId: 't32' })
+      await $.turn.complete(ended('t32', true))
+      await clock.settle()
+      expect(await line(ui, '배포')).toBeDefined()
+
+      // A task update counts as sending the list.
+      await $.turn.start({ text: '배포 진행', turnId: 't33' })
+      await $.tool.call({ tool: 'TaskUpdate', taskId: '2', status: 'in_progress' })
+      await $.turn.complete(ended('t33'))
+      await clock.settle()
+      expect(await line(ui, '배포')).toBeDefined()
+      expect(toasts.some(text => text.startsWith('갱신되지 않은'))).toBe(false)
+    })
+
     test('an interrupted turn leaves its request among the items left', async ($, on) => {
       world(on)
       on('turn.complete', ($, e) => ({ text: '' }) as any)
@@ -545,6 +624,25 @@ for (const surface of SURFACES) {
       await $.turn.complete(ended('t8', true))
       await clock.settle()
       expect(await line(ui, '☐ 오래 걸리는 일')).toBeDefined()
+    })
+
+    test('a turn the engine started (a task notification) is no request and gets no plan', async ($, on) => {
+      world(on)
+      on('turn.complete', ($, e) => ({ text: '' }) as any)
+      const clock = mock.clock(on)
+      const asked: string[] = []
+      haiku(on, asked)
+      on('tool.call', { tool: 'Grep' }, () => ({ result: { mode: 'files_with_matches', filenames: [], numFiles: 0 } }))
+      const ui = await $.ui.mount({ ...PANE, plugin: 'todo-panel', surface })
+
+      await $.turn.start({ text: '<task-notification>\n<task-id>b9k0w07zv</task-id>', turnId: 't11' })
+      await $.tool.call({ tool: 'Grep', pattern: 'a' })
+      await $.tool.call({ tool: 'Grep', pattern: 'b' })
+      await $.turn.complete(ended('t11'))
+      await clock.settle()
+      expect(await line(ui, 'task-notification')).toBeUndefined()
+      expect(await line(ui, ' [요청]')).toBeUndefined()
+      expect(asked.filter(kind => kind === 'plan')).toHaveLength(0)
     })
 
     test('ignores denied and errored tool calls', async ($, on) => {
@@ -630,7 +728,7 @@ for (const surface of SURFACES) {
       // Every row keeps its mark in a column two cells wide that does not shrink.
       const rows = nodes.filter(node => node.type === 'Box' && String(node.props?.key ?? '').startsWith('row-'))
       expect(rows.length).toBeGreaterThan(2)
-      for (const one of rows) expect(one.children[0].props).toMatchObject({ width: 2, flexShrink: 0 })
+      for (const one of rows) expect(one.children[0].props).toMatchObject({ width: 3, flexShrink: 0 })
       // No emoji, whose width differs between terminals.
       expect((await linesOf(ui)).join('\n')).not.toMatch(/\p{Extended_Pictographic}/u)
     })
