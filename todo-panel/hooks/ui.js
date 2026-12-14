@@ -32,6 +32,22 @@ const activityAtom = atom({ plugin: 'todo-panel', key: 'activity' }, NO_ACTIVITY
 /** @type {string[]} */
 const NO_SKILLS = []
 const skillsAtom = atom({ plugin: 'todo-panel', key: 'skills' }, NO_SKILLS)
+/** @type {import('../types').BackgroundItem[]} */
+const NO_BACKGROUND = []
+const backgroundAtom = atom({ plugin: 'todo-panel', key: 'background' }, NO_BACKGROUND)
+
+/**
+ * How long something has run, as the panel says it.
+ *
+ * @param {number} startedAt
+ * @param {number | undefined} now
+ */
+const runningFor = (startedAt, now) => {
+  if (startedAt < 0 || now === undefined) return ''
+  const minutes = Math.floor(Math.max(0, now - startedAt) / 60000)
+  if (minutes < 1) return '방금 시작'
+  return minutes >= 60 ? `${Math.floor(minutes / 60)}시간 ${minutes % 60}분째` : `${minutes}분째`
+}
 
 const ACTIVITY_SHOWN = 15
 // The mark's column: a mark, then a gap. Some terminal fonts draw ☑ ✓ two cells
@@ -381,6 +397,26 @@ export async function renderPane($, e) {
   })
 
   const eta = await etaLine($, claude)
+  const background = await read($, backgroundAtom)
+  /** @type {number | undefined} */
+  let now
+  try {
+    now = background.length > 0 ? await $.clock.now() : undefined
+  } catch {
+    now = undefined
+  }
+  // Agents and background shells Claude started that are still running.
+  const backgroundRows = background.flatMap(item => [
+    row(`bg-${item.id}`, 2, h(Text, { color: 'warning' }, '·'),
+      h(Text, { wrap: 'wrap' },
+        `${item.kind === 'agent' ? '에이전트' : '셸'} ${item.text}`,
+        h(Text, { dimColor: true },
+          [runningFor(item.startedAt, now), item.kind === 'agent' ? `도구 ${item.calls}회` : '']
+            .filter(Boolean)
+            .map(part => ` · ${part}`)
+            .join('')))),
+    ...(item.last ? [row(`bg-last-${item.id}`, 4, h(Text, { dimColor: true }, '↳'), h(Text, { dimColor: true, wrap: 'wrap' }, item.last))] : []),
+  ])
 
   return h(Box, { flexDirection: 'column' },
     h(Box, { key: 'header' },
@@ -418,6 +454,11 @@ export async function renderPane($, e) {
             onSubmit: (/** @type {string} */ value) => addManual($, value),
           }))
       : h(Text, { key: 'no-input', dimColor: true, wrap: 'wrap' }, '이 화면에서는 할 일을 추가할 수 없습니다.'),
+    ...(background.length > 0
+      ? [h(Box, { key: 'background', flexDirection: 'column' },
+          heading('background-heading', '실행 중', background.length),
+          ...backgroundRows)]
+      : []),
     h(Box, { key: 'activity', flexDirection: 'column' },
       foldHeading('activity-fold', '탐색 과정', activity.length, prefs.showActivity,
         () => changePrefs($, one => ({ ...one, showActivity: !one.showActivity }))),

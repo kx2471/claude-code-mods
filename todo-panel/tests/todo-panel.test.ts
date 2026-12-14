@@ -655,6 +655,70 @@ for (const surface of SURFACES) {
       expect(await line(ui, /^예상 종료/)).toBeUndefined()
     })
 
+    test('keeps the work clock and the estimate running while a background shell runs', async ($, on) => {
+      world(on, {
+        prefs: { bandOn: true, showDone: true, autoOpen: true, showActivity: true, aiReason: false, aiPlan: false },
+      })
+      on('turn.complete', ($, e) => ({ text: '' }) as any)
+      const clock = mock.clock(on)
+      on('tool.call', { tool: 'Bash' }, () => ({
+        result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1' },
+      }) as any)
+      const ui = await $.ui.mount({ ...PANE, plugin: 'todo-panel', surface })
+      const todos = (done: number) =>
+        ['준비', '테스트', '수정', '정리'].map((content, index) => ({
+          content,
+          activeForm: `${content} 중`,
+          status: index < done ? 'completed' : index === done ? 'in_progress' : 'pending',
+        }))
+
+      await $.turn.start({ text: '테스트 돌려줘', turnId: 't50' })
+      await $.tool.call({ tool: 'TodoWrite', todos: todos(0) })
+      await clock.advance(10 * 60000)
+      await $.tool.call({ tool: 'TodoWrite', todos: todos(1) })
+      await $.tool.call({ tool: 'Bash', command: 'npm test', description: '전체 테스트 실행', run_in_background: true } as any)
+      await $.turn.complete(ended('t50'))
+      expect(await linesOf(ui)).toContain('실행 중 (1)')
+      expect((await line(ui, /셸 /))?.text).toBe('  · 셸 실행 전체 테스트 실행 · 방금 시작')
+
+      // The main turn ended, but the shell still works: the estimate stays and counts down.
+      await clock.advance(5 * 60000)
+      expect((await line(ui, /^예상 종료/))?.text).toMatch(/약 25분 남음$/)
+      expect((await line(ui, /셸 /))?.text).toBe('  · 셸 실행 전체 테스트 실행 · 5분째')
+
+      // Its notice ends it; with nothing running, the clock stops.
+      await $.turn.start({ text: '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>', turnId: 't51' })
+      expect(await line(ui, /셸 /)).toBeUndefined()
+      await $.turn.complete(ended('t51'))
+      expect(await line(ui, /^예상 종료/)).toBeUndefined()
+      await clock.advance(60 * 60000)
+      await $.turn.start({ text: '계속해', turnId: 't52' })
+      expect((await line(ui, /^예상 종료/))?.text).toMatch(/약 25분 남음$/)
+    })
+
+    test("shows a subagent's run and its latest step under 실행 중 until it ends", async ($, on) => {
+      world(on, {
+        prefs: { bandOn: true, showDone: true, autoOpen: true, showActivity: true, aiReason: false, aiPlan: false },
+      })
+      on('turn.complete', ($, e) => ({ text: '' }) as any)
+      mock.clock(on)
+      on('tool.call', { tool: 'Grep' }, () => ({ result: { mode: 'files_with_matches', filenames: [], numFiles: 0 } }))
+      const ui = await $.ui.mount({ ...PANE, plugin: 'todo-panel', surface })
+
+      await $.turn.start({ text: '설정 어디 있는지 조사해줘', turnId: 't60' })
+      await $.turn.start({ text: '설정 파일 위치 조사\n자세한 지시', turnId: 'a1-t1', agentId: 'agent-1' })
+      await $.tool.call({ tool: 'Grep', pattern: 'config', agentId: 'agent-1' } as any)
+      await $.tool.call({ tool: 'Grep', pattern: 'settings', agentId: 'agent-1' } as any)
+      expect((await line(ui, /에이전트 /))?.text).toBe('  · 에이전트 설정 파일 위치 조사 · 방금 시작 · 도구 2회')
+      expect(await line(ui, '↳ 검색 "settings"')).toBeDefined()
+      // Its calls are its own, not the main conversation's steps.
+      expect((await ui.find({ key: 'activity-fold' }))?.text).toBe('▾ 탐색 과정 (0)')
+
+      await $.turn.complete({ ...ended('a1-t1'), agentId: 'agent-1' })
+      expect(await line(ui, /에이전트 /)).toBeUndefined()
+      expect(await line(ui, /^실행 중/)).toBeUndefined()
+    })
+
     test('an interrupted turn leaves its request among the items left', async ($, on) => {
       world(on)
       on('turn.complete', ($, e) => ({ text: '' }) as any)

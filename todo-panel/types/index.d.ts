@@ -38,11 +38,13 @@ export type Prefs = {
  * main conversation's turns added up, in milliseconds.
  */
 export type Eta = {
-  /** Work time of the turns that ended. */
+  /** Work time of the stretches that ended. */
   workMs: number
   /** A turn of the main conversation is running. */
+  isMain: boolean
+  /** Work is running: the main turn, or an agent or background shell. */
   isRunning: boolean
-  /** When the running turn started (`$.clock.now()`). */
+  /** When the running stretch started (`$.clock.now()`). */
   runningSince: number
   /** Which list the estimate follows: Claude's own, Haiku's plan, or none. */
   basis: '' | 'own' | 'plan'
@@ -54,6 +56,21 @@ export type Eta = {
   done: number
   /** Work time when the last item was done. */
   lastDoneAt: number
+}
+
+/** Work Claude started that is still running: an agent's run, or a background shell. */
+export type BackgroundItem = {
+  /** The agent's id, or the background task's id. */
+  id: string
+  kind: 'agent' | 'shell'
+  /** The agent's task, or the shell call as the panel names it. */
+  text: string
+  /** When it started (`$.clock.now()`); -1 where no clock answered. */
+  startedAt: number
+  /** An agent's tool calls so far. */
+  calls: number
+  /** An agent's latest tool call, as the panel names it. */
+  last: string
 }
 
 export type TurnInfo = {
@@ -102,6 +119,8 @@ declare module 'claude-code' {
       skills: string[]
       /** The list's pace, for the estimated end shown while Claude works. */
       eta: Eta
+      /** Agents and background shells still running, oldest first. */
+      background: BackgroundItem[]
     }
   }
 }

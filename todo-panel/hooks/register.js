@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code'
 
-import { trackProgress, workRunning } from './eta.js'
+import { agentCalled, agentStarted, finished, notifiedIds, pruneBackground, shellStarted } from './background.js'
+import { syncWork, trackProgress } from './eta.js'
 import { claudeListed, countCall, finishTurn, listTouched, startTurn } from './plan.js'
 import { PANE, bandLine, clean, describeCall, lastLine, loadManual, loadPrefs, renderPane, tally } from './ui.js'
 
@@ -196,24 +197,6 @@ const replaceTodos = async ($, todos) => {
  */
 const isApplied = ran => ran.deny === undefined && ran.isError !== true
 
-// While a turn runs, the estimated end is redrawn on this beat as well as on
-// every change, so it moves during a long tool call too.
-const ETA_BEAT_MS = 30000
-/** @type {{ cancel: () => void } | undefined} */
-let etaBeat
-
-/** @param {Dollar} $ @param {boolean} isOn */
-function beat($, isOn) {
-  etaBeat?.cancel()
-  etaBeat = undefined
-  if (!isOn) return
-  try {
-    etaBeat = $.clock.every(ETA_BEAT_MS, () => $.ui.invalidate('ui.render'))
-  } catch {
-    // The estimate still moves on each change.
-  }
-}
-
 /** @type {import('claude-code').Register} */
 export const register = on => {
   on('session.start', async ($, e, next) => {
@@ -256,8 +239,12 @@ export const register = on => {
       await update($, turnPromptAtom, () => clean(e.text, 300))
       await startTurn($, e.turnId)
       await refreshModel($)
-      await workRunning($, true)
-      beat($, true)
+      // A task's notice ends the shell or agent it names.
+      await finished($, notifiedIds(e.text))
+      await pruneBackground($)
+      await syncWork($, true)
+    } else {
+      await agentStarted($, e.agentId, e.text)
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -267,8 +254,9 @@ export const register = on => {
       await finishTurn($, { turnId: e.turnId, isAborted: e.isAborted, reason: e.reason, answer: e.answer }, laterOn($))
       // The skills were in use for this turn; once it ends, none is.
       await update($, skillsAtom, () => [])
-      beat($, false)
-      await workRunning($, false)
+      await syncWork($, false)
+    } else {
+      await finished($, [e.agentId])
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -325,7 +313,12 @@ export const register = on => {
   // Every tool call Claude makes in the main conversation, as it runs and
   // how it ended. Watch only: the call goes on unchanged, its result returned.
   on('tool.call', async ($, e, next) => {
-    if (e.agentId !== undefined || TODO_TOOLS.has(String(e.tool))) return next(e)
+    if (TODO_TOOLS.has(String(e.tool))) return next(e)
+    // An agent's own calls show as its latest step under 실행 중.
+    if (e.agentId !== undefined) {
+      await agentCalled($, e.agentId, describeCall(e))
+      return next(e)
+    }
     const id = e.tool_use_id || `call-${(await read($, activityAtom)).length}`
     const text = describeCall(e)
     const why = await read($, narrationAtom)
@@ -347,7 +340,20 @@ export const register = on => {
       laterOn($)(() => void explain($, id, prompt))
     }
     const ran = await next(e)
-    const status = ran.deny !== undefined || ran.isError === true ? 'error' : 'done'
+    /** @type {any} */
+    const result = ran.result
+    // A shell left running in the background is still running: it shows under
+    // 실행 중 until its notice comes, and its row here stays open.
+    const shellId = isApplied(ran) && typeof result?.backgroundTaskId === 'string' ? result.backgroundTaskId : ''
+    if (shellId !== '') await shellStarted($, shellId, text)
+    if (e.tool === 'TaskStop' && isApplied(ran)) {
+      /** @type {any} */
+      const stop = e
+      await finished($, [String(stop.task_id ?? stop.shell_id ?? '')])
+    }
+    // An agent launched in the background runs on too, shown under 실행 중.
+    const isLaunched = shellId !== '' || result?.status === 'async_launched' || result?.status === 'remote_launched'
+    const status = ran.deny !== undefined || ran.isError === true ? 'error' : isLaunched ? 'running' : 'done'
     await update($, activityAtom, items =>
       items.map(item => (item.id === id ? { ...item, status } : item)))
     return ran

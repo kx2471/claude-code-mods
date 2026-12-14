@@ -5,15 +5,28 @@ import { atom, read, update } from 'claude-code'
 /** @typedef {import('claude-code').EngineInterface} Dollar */
 
 /** @type {Eta} */
-const NO_ETA = { workMs: 0, isRunning: false, runningSince: 0, basis: '', startedAt: 0, baseDone: 0, done: 0, lastDoneAt: 0 }
+const NO_ETA = {
+  workMs: 0,
+  isMain: false,
+  isRunning: false,
+  runningSince: 0,
+  basis: '',
+  startedAt: 0,
+  baseDone: 0,
+  done: 0,
+  lastDoneAt: 0,
+}
 const etaAtom = atom({ plugin: 'todo-panel', key: 'eta' }, NO_ETA)
+/** @type {import('../types').BackgroundItem[]} */
+const NO_BACKGROUND = []
+const backgroundAtom = atom({ plugin: 'todo-panel', key: 'background' }, NO_BACKGROUND)
 
 const MINUTE = 60000
 
 /**
- * Time Claude spent working, in milliseconds: the turns of the main
- * conversation added up, so the wait for the person between turns does not
- * count against the list.
+ * Time Claude spent working, in milliseconds: while a turn of the main
+ * conversation or an agent or shell it started runs, added up, so the wait
+ * for the person with nothing running does not count against the list.
  *
  * @param {Eta} eta
  * @param {number} now
@@ -42,19 +55,47 @@ async function nowOf($) {
   }
 }
 
+// While work runs, the panel is redrawn on this beat as well as on every
+// change, so the estimate and the running times move during a long call too.
+const BEAT_MS = 30000
+/** @type {import('claude-code').Timer | undefined} */
+let beat
+
+/** @param {Dollar} $ @param {boolean} isOn */
+function setBeat($, isOn) {
+  if (isOn === (beat !== undefined)) return
+  beat?.cancel()
+  beat = undefined
+  if (!isOn) return
+  try {
+    beat = $.clock.every(BEAT_MS, () => $.ui.invalidate('ui.render'))
+  } catch {
+    // The panel still moves on each change.
+  }
+}
+
 /**
- * A main-conversation turn started or ended: the work clock runs only between.
+ * Starts or stops the work clock: it runs while the main conversation's turn
+ * does, or any agent or background shell is still running.
  *
  * @param {Dollar} $
- * @param {boolean} isRunning
+ * @param {boolean} [isMain] the main turn started (true) or ended (false); left
+ *   out when only the background work changed
  */
-export async function workRunning($, isRunning) {
+export async function syncWork($, isMain) {
+  const background = await read($, backgroundAtom)
+  const eta = await read($, etaAtom)
+  const main = isMain ?? eta.isMain
+  const isBusy = main || background.length > 0
   const now = await nowOf($)
-  if (now === undefined) return
-  await update($, etaAtom, eta =>
-    isRunning
-      ? eta.isRunning ? eta : { ...eta, isRunning: true, runningSince: now }
-      : eta.isRunning ? { ...eta, workMs: workNow(eta, now), isRunning: false, runningSince: 0 } : eta)
+  /** @type {Eta} */
+  let next = { ...eta, isMain: main }
+  if (now !== undefined && isBusy && !eta.isRunning) next = { ...next, isRunning: true, runningSince: now }
+  if (now !== undefined && !isBusy && eta.isRunning) {
+    next = { ...next, workMs: workNow(eta, now), isRunning: false, runningSince: 0 }
+  }
+  if (next.isMain !== eta.isMain || next.isRunning !== eta.isRunning) await update($, etaAtom, () => next)
+  setBeat($, isBusy)
 }
 
 /**
