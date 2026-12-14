@@ -33,6 +33,29 @@ export type Prefs = {
 }
 
 /** Where the main conversation's current turn stands. */
+/**
+ * The pace of the list, for the estimated end. Times are work time: the
+ * main conversation's turns added up, in milliseconds.
+ */
+export type Eta = {
+  /** Work time of the turns that ended. */
+  workMs: number
+  /** A turn of the main conversation is running. */
+  isRunning: boolean
+  /** When the running turn started (`$.clock.now()`). */
+  runningSince: number
+  /** Which list the estimate follows: Claude's own, Haiku's plan, or none. */
+  basis: '' | 'own' | 'plan'
+  /** Work time when that list went up with items open. */
+  startedAt: number
+  /** Items already done then. */
+  baseDone: number
+  /** Items done now. */
+  done: number
+  /** Work time when the last item was done. */
+  lastDoneAt: number
+}
+
 export type TurnInfo = {
   id: string
   /** Tool calls so far, todo tools left out. */
@@ -77,6 +100,8 @@ declare module 'claude-code' {
       restoredFor: string
       /** Skills expanded since the main turn began (`/name`, the Skill tool, a preload), in order. */
       skills: string[]
+      /** The list's pace, for the estimated end shown while Claude works. */
+      eta: Eta
     }
   }
 }

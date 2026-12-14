@@ -1,5 +1,7 @@
 import { atom, read, update } from 'claude-code'
 
+import { etaLine } from './eta.js'
+
 /** @typedef {import('../types').ClaudeItem} ClaudeItem */
 /** @typedef {import('../types').ManualItem} ManualItem */
 /** @typedef {import('../types').Prefs} Prefs */
@@ -378,10 +380,13 @@ export async function renderPane($, e) {
     ]
   })
 
+  const eta = await etaLine($, claude)
+
   return h(Box, { flexDirection: 'column' },
     h(Box, { key: 'header' },
       h(Text, { color: 'success' }, bar(done, total, barWidth)),
       h(Text, { bold: true }, ` 완료 ${done} / 전체 ${total}`)),
+    ...(eta ? [h(Text, { key: 'eta', color: 'suggestion', wrap: 'wrap' }, eta)] : []),
     h(Text, { key: 'model', dimColor: true, wrap: 'wrap' }, `모델: ${model || '확인 중'}${effort ? ` · effort: ${effort}` : ''}`),
     ...(skills.length > 0
       ? [h(Text, { key: 'skills', wrap: 'wrap' },

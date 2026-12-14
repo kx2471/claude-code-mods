@@ -611,6 +611,50 @@ for (const surface of SURFACES) {
       expect(toasts.some(text => text.startsWith('갱신되지 않은'))).toBe(false)
     })
 
+    test('estimates the end from the pace while Claude works, not counting the wait between turns', async ($, on) => {
+      // Haiku off: its end-of-turn tick would change the pace this test reads.
+      world(on, {
+        prefs: { bandOn: true, showDone: true, autoOpen: true, showActivity: true, aiReason: false, aiPlan: false },
+      })
+      on('turn.complete', ($, e) => ({ text: '' }) as any)
+      const clock = mock.clock(on)
+      const ui = await $.ui.mount({ ...PANE, plugin: 'todo-panel', surface })
+      const todos = (done: number) =>
+        ['설계', '구현', '테스트', '문서'].map((content, index) => ({
+          content,
+          activeForm: `${content} 중`,
+          status: index < done ? 'completed' : index === done ? 'in_progress' : 'pending',
+        }))
+
+      await $.turn.start({ text: '기능 만들어줘', turnId: 't40' })
+      await $.tool.call({ tool: 'TodoWrite', todos: todos(0) })
+      expect((await line(ui, /^예상 종료/))?.text).toBe('예상 종료: 첫 항목이 끝나면 계산합니다')
+
+      // One item in ten minutes, three left: about thirty minutes.
+      await clock.advance(10 * 60000)
+      await $.tool.call({ tool: 'TodoWrite', todos: todos(1) })
+      expect((await line(ui, /^예상 종료/))?.text).toMatch(/^예상 종료 \d\d:\d\d · 약 30분 남음$/)
+
+      // The beat redraws it as time goes on, with no change to the list.
+      await clock.advance(5 * 60000)
+      expect((await line(ui, /^예상 종료/))?.text).toMatch(/약 25분 남음$/)
+
+      // Between turns there is none, and the hour of waiting does not count.
+      await $.turn.complete(ended('t40'))
+      await clock.settle()
+      expect(await line(ui, /^예상 종료/)).toBeUndefined()
+      await clock.advance(60 * 60000)
+      await $.turn.start({ text: '계속해', turnId: 't41' })
+      expect((await line(ui, /^예상 종료/))?.text).toMatch(/약 25분 남음$/)
+
+      await clock.advance(40 * 60000)
+      expect((await line(ui, /^예상 종료/))?.text).toBe('예상 종료: 예상보다 늦어지는 중')
+
+      // Done, nothing left: no estimate.
+      await $.tool.call({ tool: 'TodoWrite', todos: todos(4) })
+      expect(await line(ui, /^예상 종료/)).toBeUndefined()
+    })
+
     test('an interrupted turn leaves its request among the items left', async ($, on) => {
       world(on)
       on('turn.complete', ($, e) => ({ text: '' }) as any)

@@ -1,5 +1,6 @@
 import { atom, read, update } from 'claude-code'
 
+import { trackProgress, workRunning } from './eta.js'
 import { claudeListed, countCall, finishTurn, listTouched, startTurn } from './plan.js'
 import { PANE, bandLine, clean, describeCall, lastLine, loadManual, loadPrefs, renderPane, tally } from './ui.js'
 
@@ -195,6 +196,24 @@ const replaceTodos = async ($, todos) => {
  */
 const isApplied = ran => ran.deny === undefined && ran.isError !== true
 
+// While a turn runs, the estimated end is redrawn on this beat as well as on
+// every change, so it moves during a long tool call too.
+const ETA_BEAT_MS = 30000
+/** @type {{ cancel: () => void } | undefined} */
+let etaBeat
+
+/** @param {Dollar} $ @param {boolean} isOn */
+function beat($, isOn) {
+  etaBeat?.cancel()
+  etaBeat = undefined
+  if (!isOn) return
+  try {
+    etaBeat = $.clock.every(ETA_BEAT_MS, () => $.ui.invalidate('ui.render'))
+  } catch {
+    // The estimate still moves on each change.
+  }
+}
+
 /** @type {import('claude-code').Register} */
 export const register = on => {
   on('session.start', async ($, e, next) => {
@@ -237,6 +256,8 @@ export const register = on => {
       await update($, turnPromptAtom, () => clean(e.text, 300))
       await startTurn($, e.turnId)
       await refreshModel($)
+      await workRunning($, true)
+      beat($, true)
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -246,6 +267,8 @@ export const register = on => {
       await finishTurn($, { turnId: e.turnId, isAborted: e.isAborted, reason: e.reason, answer: e.answer }, laterOn($))
       // The skills were in use for this turn; once it ends, none is.
       await update($, skillsAtom, () => [])
+      beat($, false)
+      await workRunning($, false)
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -367,6 +390,19 @@ export const register = on => {
       activeForm: todo?.activeText,
       status: todo?.status,
     })))
+    return written
+  }).catch(($, e, next) => next(e))
+
+  // Every change to Claude's items, from whichever path wrote them (its tools,
+  // Haiku's ticks, the turn's end), moves the estimate. Watch only: the value
+  // is written as it came.
+  on('state.set', { plugin: 'todo-panel', key: 'claude' }, async ($, e, next) => {
+    const written = await next(e)
+    /** @type {any} */
+    const answer = written
+    /** @type {unknown} */
+    const value = e.value
+    if (answer?.value?.isSet === true && Array.isArray(value)) await trackProgress($, value)
     return written
   }).catch(($, e, next) => next(e))
 
