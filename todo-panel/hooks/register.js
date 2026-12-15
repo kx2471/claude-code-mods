@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 
 import { agentCalled, agentStarted, finished, notifiedIds, pruneBackground, shellStarted } from './background.js'
-import { syncWork, trackProgress } from './eta.js'
+import { loadPace, syncWork, trackProgress } from './eta.js'
 import { claudeListed, countCall, finishTurn, listTouched, startTurn } from './plan.js'
 import { PANE, bandLine, clean, describeCall, lastLine, loadManual, loadPrefs, renderPane, tally } from './ui.js'
 
@@ -129,6 +129,7 @@ async function setUp($, cwd) {
   await update($, prefsAtom, () => prefs)
   await update($, restoredForAtom, () => cwd)
   await refreshModel($)
+  await loadPace($)
 }
 
 /**
@@ -229,6 +230,13 @@ export const register = on => {
   // the last turn's stays up.
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
+      // The work clock first, on its own: whatever below fails, the turn
+      // still counts as work and the estimate still shows.
+      try {
+        await syncWork($, true)
+      } catch {
+        // Only the estimate is missing for this turn.
+      }
       // Where classic.SessionStart does not reach this plugin (an organization's
       // plugin can send it on past the ones a person installs), the state a
       // /clear emptied is filled back here, at the next turn.
@@ -242,7 +250,6 @@ export const register = on => {
       // A task's notice ends the shell or agent it names.
       await finished($, notifiedIds(e.text))
       await pruneBackground($)
-      await syncWork($, true)
     } else {
       await agentStarted($, e.agentId, e.text)
     }
@@ -251,10 +258,14 @@ export const register = on => {
 
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) {
-      await finishTurn($, { turnId: e.turnId, isAborted: e.isAborted, reason: e.reason, answer: e.answer }, laterOn($))
-      // The skills were in use for this turn; once it ends, none is.
-      await update($, skillsAtom, () => [])
-      await syncWork($, false)
+      try {
+        await finishTurn($, { turnId: e.turnId, isAborted: e.isAborted, reason: e.reason, answer: e.answer }, laterOn($))
+        // The skills were in use for this turn; once it ends, none is.
+        await update($, skillsAtom, () => [])
+      } finally {
+        // Whatever failed above, the wait for the person does not count as work.
+        await syncWork($, false)
+      }
     } else {
       await finished($, [e.agentId])
     }

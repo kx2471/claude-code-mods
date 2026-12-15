@@ -1,5 +1,6 @@
 import { atom, read, update } from 'claude-code'
 
+import { trackProgress } from './eta.js'
 import { clean } from './ui.js'
 
 /** @typedef {import('../types').ActivityItem} ActivityItem */
@@ -205,13 +206,29 @@ async function checkOwnList($, asked, answer) {
         .filter(n => n >= 1 && n <= asked.length)
         .map(n => asked[n - 1]))
     if (done.size === 0) return
-    await update($, claudeItems, items =>
+    await noteProgress($, await update($, claudeItems, items =>
       items.map(item =>
         item.status !== 'completed' && [...done].some(one => one?.id === item.id && one.content === item.content)
           ? { ...item, status: /** @type {TodoStatus} */ ('completed') }
-          : item))
+          : item)))
   } catch {
     // The list stays as Claude left it.
+  }
+}
+
+/**
+ * Moves the estimate after a write made from a timer (Haiku's plan and its
+ * ticks). Such a write raises no `state.set` this plugin's hooks hear, so the
+ * watch in register.js does not see it.
+ *
+ * @param {Dollar} $
+ * @param {readonly ClaudeItem[]} items the items as written
+ */
+async function noteProgress($, items) {
+  try {
+    await trackProgress($, items)
+  } catch {
+    // Only the estimate lags.
   }
 }
 
@@ -239,7 +256,7 @@ async function makePlan($, turnId) {
     const turn = await read($, turnAtom)
     // The turn moved on, or Claude made its own list meanwhile.
     if (steps.length === 0 || turn.id !== turnId || turn.hasClaudeList) return
-    await update($, claudeItems, items => [
+    await noteProgress($, await update($, claudeItems, items => [
       ...items.filter(item => item.source !== 'plan'),
       ...steps.map((step, index) => ({
         id: `plan-${turnId}-${index}`,
@@ -248,7 +265,7 @@ async function makePlan($, turnId) {
         activeForm: step,
         status: /** @type {TodoStatus} */ (index === 0 ? 'in_progress' : 'pending'),
       })),
-    ])
+    ]))
     await checkPlan($, false)
   } catch {
     // No plan: the request item still stands for the turn.
@@ -291,14 +308,14 @@ async function checkPlan($, isFinal) {
     const done = numbers('완료')
     const [current] = [...numbers('진행')]
     const ids = plan.map(item => item.id)
-    await update($, claudeItems, items =>
+    await noteProgress($, await update($, claudeItems, items =>
       items.map(item => {
         const at = ids.indexOf(item.id) + 1
         if (at === 0 || item.status === 'completed') return item
         /** @type {TodoStatus} */
         const status = done.has(at) ? 'completed' : at === current && !isFinal ? 'in_progress' : 'pending'
         return { ...item, status }
-      }))
+      })))
   } catch {
     // The plan stays as it was.
   } finally {

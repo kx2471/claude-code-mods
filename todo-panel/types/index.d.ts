@@ -56,6 +56,8 @@ export type Eta = {
   done: number
   /** Work time when the last item was done. */
   lastDoneAt: number
+  /** Work time per item learned from earlier lists (kept in the store); 0 until one is. */
+  paceMs: number
 }
 
 /** Work Claude started that is still running: an agent's run, or a background shell. */

@@ -655,6 +655,67 @@ for (const surface of SURFACES) {
       expect(await line(ui, /^예상 종료/)).toBeUndefined()
     })
 
+    test("estimates from earlier lists' pace before the first item is done, and learns from batched ticks", async ($, on) => {
+      world(on, {
+        prefs: { bandOn: true, showDone: true, autoOpen: true, showActivity: true, aiReason: false, aiPlan: false },
+        pace: { msPerItem: 5 * 60000 },
+      })
+      on('turn.complete', ($, e) => ({ text: '' }) as any)
+      const clock = mock.clock(on)
+      const ui = await $.ui.mount({ ...PANE, plugin: 'todo-panel', surface })
+      const todos = (done: number) =>
+        ['분석', '구현', '테스트', '정리'].map((content, index) => ({
+          content,
+          activeForm: `${content} 중`,
+          status: index < done ? 'completed' : index === done ? 'in_progress' : 'pending',
+        }))
+
+      await $.turn.start({ text: '기능 만들어줘', turnId: 't80' })
+      await $.tool.call({ tool: 'TodoWrite', todos: todos(0) })
+      // Nothing done yet: four items at the five minutes each learned before.
+      expect((await line(ui, /^예상 종료/))?.text).toMatch(/^예상 종료 \d\d:\d\d · 약 20분 남음 \(지난 속도 기준\)$/)
+      await clock.advance(8 * 60000)
+      expect((await line(ui, /^예상 종료/))?.text).toMatch(/약 12분 남음 \(지난 속도 기준\)$/)
+
+      // Two ticked at once after twelve minutes: six minutes each, two left.
+      await clock.advance(4 * 60000)
+      await $.tool.call({ tool: 'TodoWrite', todos: todos(2) })
+      expect((await line(ui, /^예상 종료/))?.text).toMatch(/^예상 종료 \d\d:\d\d · 약 12분 남음$/)
+      // The pace kept for later lists moved towards six minutes (5.3 each):
+      // a new list of three, nothing done, is about sixteen minutes.
+      await $.tool.call({
+        tool: 'TodoWrite',
+        todos: ['배포', '확인', '공지'].map((content, index) => ({
+          content,
+          activeForm: `${content} 중`,
+          status: index === 0 ? 'in_progress' : 'pending',
+        })),
+      })
+      expect((await line(ui, /^예상 종료/))?.text).toMatch(/약 16분 남음 \(지난 속도 기준\)$/)
+    })
+
+    test("a finished list of Claude's does not hide the estimate for Haiku's plan", async ($, on) => {
+      world(on)
+      on('turn.complete', ($, e) => ({ text: '' }) as any)
+      const clock = mock.clock(on)
+      haiku(on, [])
+      on('tool.call', { tool: 'Grep' }, () => ({ result: { mode: 'files_with_matches', filenames: [], numFiles: 0 } }))
+      const ui = await $.ui.mount({ ...PANE, plugin: 'todo-panel', surface })
+
+      await $.turn.start({ text: '정리해줘', turnId: 't90' })
+      await $.tool.call({ tool: 'TodoWrite', todos: [{ content: '정리', status: 'completed', activeForm: '정리 중' }] })
+      await $.turn.complete(ended('t90'))
+      await clock.settle()
+
+      await $.turn.start({ text: '다른 것도 찾아줘', turnId: 't91' })
+      await $.tool.call({ tool: 'Grep', pattern: 'a' })
+      await $.tool.call({ tool: 'Grep', pattern: 'b' })
+      await clock.settle()
+      expect(await line(ui, '☑ 정리')).toBeDefined()
+      expect(await line(ui, '▶ 스크립트 실행')).toBeDefined()
+      expect(await line(ui, /^예상 종료/)).toBeDefined()
+    })
+
     test('keeps the work clock and the estimate running while a background shell runs', async ($, on) => {
       world(on, {
         prefs: { bandOn: true, showDone: true, autoOpen: true, showActivity: true, aiReason: false, aiPlan: false },
